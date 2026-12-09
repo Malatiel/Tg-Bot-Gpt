@@ -5,6 +5,25 @@ All notable changes are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.3] — 2026-12-09 — Security and resilience hardening
+
+### Fixed
+- Streaming retries could duplicate a partially emitted reply; retries are now
+  limited to failures before the first emission.
+- Message splitting could cut a surrogate pair or a code fence in half,
+  producing broken or malformed Telegram messages.
+- Telegram send/edit calls now fall back to plain text when markdown entity
+  parsing fails, and retry on 429 with a capped `retryAfter` backoff.
+
+### Added
+- CPU/memory limits for the app and database containers, and the database port
+  is bound to localhost only.
+- Scheduled eviction of stale rate-limiter entries with graceful shutdown.
+
+### Changed
+- `WebClient` is created lazily under double-checked locking to avoid
+  re-instantiation races during startup.
+
 ## [0.9.2] — 2026-07-22 — Licence metadata
 
 ### Fixed
