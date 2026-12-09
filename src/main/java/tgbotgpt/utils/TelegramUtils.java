@@ -19,23 +19,52 @@ public final class TelegramUtils {
             return parts;
         }
 
-        while (text.length() > MAX_MESSAGE_LENGTH) {
-            int splitAt = text.lastIndexOf('\n', MAX_MESSAGE_LENGTH);
-            if (splitAt <= 0) {
-                splitAt = text.lastIndexOf(' ', MAX_MESSAGE_LENGTH);
+        String remaining = text;
+        boolean mustReopen = false;
+        while (remaining.length() > MAX_MESSAGE_LENGTH) {
+            int splitAt = chooseSplitPoint(remaining);
+            String chunk = remaining.substring(0, splitAt);
+            if (mustReopen) {
+                chunk = "```\n" + chunk;
+                mustReopen = false;
             }
-            if (splitAt <= 0) {
-                splitAt = MAX_MESSAGE_LENGTH;
+            if (endsInsideCodeFence(chunk)) {
+                chunk = chunk + "\n```";
+                mustReopen = true;
             }
-            parts.add(text.substring(0, splitAt));
-            text = text.substring(splitAt).stripLeading();
+            parts.add(chunk);
+            remaining = remaining.substring(splitAt).stripLeading();
         }
 
-        if (!text.isEmpty()) {
-            parts.add(text);
+        if (mustReopen) {
+            remaining = "```\n" + remaining;
+        }
+        if (!remaining.isEmpty()) {
+            parts.add(remaining);
         }
 
         return parts;
+    }
+
+    private static int chooseSplitPoint(String text) {
+        int splitAt = text.lastIndexOf('\n', MAX_MESSAGE_LENGTH);
+        if (splitAt <= 0) {
+            splitAt = text.lastIndexOf(' ', MAX_MESSAGE_LENGTH);
+        }
+        if (splitAt <= 0) {
+            splitAt = safeCutPoint(text, MAX_MESSAGE_LENGTH);
+        }
+        return splitAt;
+    }
+
+    private static boolean endsInsideCodeFence(String text) {
+        int fences = 0;
+        for (String line : text.split("\n", -1)) {
+            if (line.trim().startsWith("```")) {
+                fences++;
+            }
+        }
+        return fences % 2 == 1;
     }
 
     /**
@@ -50,6 +79,18 @@ public final class TelegramUtils {
         if (text.length() <= MAX_MESSAGE_LENGTH) {
             return text;
         }
-        return text.substring(0, MAX_MESSAGE_LENGTH);
+        return text.substring(0, safeCutPoint(text, MAX_MESSAGE_LENGTH));
+    }
+
+    /**
+     * Returns a cut index at or before {@code limit} that never lands inside a
+     * surrogate pair, so the resulting substring is always valid UTF-16.
+     */
+    private static int safeCutPoint(String text, int limit) {
+        int end = Math.min(limit, text.length());
+        if (end > 0 && end < text.length() && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return end;
     }
 }

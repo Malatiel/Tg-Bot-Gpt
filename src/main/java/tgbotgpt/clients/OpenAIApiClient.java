@@ -44,7 +44,7 @@ public class OpenAIApiClient {
 
     private final WebClient.Builder webClientBuilder;
     private final ObjectMapper mapper;
-    private WebClient webClient;
+    private volatile WebClient webClient;
 
     public OpenAIApiClient(WebClient.Builder webClientBuilder, ObjectMapper mapper) {
         this.webClientBuilder = webClientBuilder;
@@ -53,7 +53,11 @@ public class OpenAIApiClient {
 
     @PostConstruct
     private void init() {
-        webClient = webClientBuilder
+        webClient = buildWebClient();
+    }
+
+    private WebClient buildWebClient() {
+        return webClientBuilder
                 .baseUrl(url)
                 .defaultHeader("Content-Type", "application/json")
                 .defaultHeader("Authorization", "Bearer " + apiKey)
@@ -91,10 +95,17 @@ public class OpenAIApiClient {
     }
 
     private WebClient webClient() {
-        if (webClient == null) {
-            init();
+        WebClient client = webClient;
+        if (client == null) {
+            synchronized (this) {
+                client = webClient;
+                if (client == null) {
+                    client = buildWebClient();
+                    webClient = client;
+                }
+            }
         }
-        return webClient;
+        return client;
     }
 
     private StreamChunk parseChunk(String data) {

@@ -19,6 +19,8 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
+import reactor.core.scheduler.Scheduler;
+import reactor.core.scheduler.Schedulers;
 import tgbotgpt.service.BotAdminService;
 import tgbotgpt.service.BotMetricsService;
 import tgbotgpt.service.DocumentExtractionResult;
@@ -35,17 +37,18 @@ import tgbotgpt.utils.UpdateUtils;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 import org.slf4j.MDC;
 
 @Slf4j
@@ -121,6 +124,8 @@ public class TelegramBotService {
     private String botName;
     @Value("${bot.stream.enabled:true}")
     private boolean streamEnabled;
+    @Value("${bot.stream.timeout.seconds:120}")
+    private long streamTimeoutSeconds;
     @Value("${bot.executor.threads:0}")
     private int executorThreads;
     @Value("${bot.executor.queue.size:128}")
@@ -132,6 +137,8 @@ public class TelegramBotService {
 
     private TelegramBot bot;
     private ThreadPoolExecutor executorService;
+    private Scheduler editScheduler;
+    private Pattern botMentionPattern;
 
     public TelegramBotService(GptService gptService, ImageService imageService, DocumentService documentService,
                               BotAdminService adminService, BotMetricsService metrics,
@@ -156,6 +163,11 @@ public class TelegramBotService {
                 new ArrayBlockingQueue<>(executorQueueSize),
                 new ThreadPoolExecutor.AbortPolicy()
         );
+
+        editScheduler = Schedulers.newBoundedElastic(4, 16, "tg-edit", 60, true);
+
+        botMentionPattern = Pattern.compile(
+                "@" + Pattern.quote(botName.toLowerCase(Locale.ROOT)) + "(?![\\p{L}\\p{N}_])");
 
         this.bot = new TelegramBot(botToken);
         bot.setUpdatesListener(this::handleUpdates);
@@ -201,6 +213,11 @@ public class TelegramBotService {
         }
         // 3. Close the HTTP client only after the executor is drained.
         bot.shutdown();
+        // 4. Release the streaming edit scheduler last — edits issued by
+        //    in-flight streams run on it and must outlive bot.shutdown().
+        if (editScheduler != null) {
+            editScheduler.dispose();
+        }
     }
 
     private void processUpdate(Update update) {
@@ -213,7 +230,9 @@ public class TelegramBotService {
         try {
             processUpdateInternal(update);
             success = true;
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
+            // submit() captures uncaught Throwables into the discarded Future, which
+            // would otherwise swallow OutOfMemoryError / StackOverflowError silently.
             log.error("Unhandled Telegram update processing failure for update {}",
                     update != null ? update.updateId() : null, e);
         } finally {
@@ -314,8 +333,8 @@ public class TelegramBotService {
     private boolean hasBotMention(Update update) {
         String text = update.message().text() != null ? update.message().text() : "";
         String caption = update.message().caption() != null ? update.message().caption() : "";
-        String combined = text + " " + caption;
-        return combined.toLowerCase().contains("@" + botName.toLowerCase());
+        String combined = (text + " " + caption).toLowerCase(Locale.ROOT);
+        return botMentionPattern.matcher(combined).find();
     }
 
     private void processDocument(Update update) {
@@ -351,6 +370,11 @@ public class TelegramBotService {
 
         // Get the largest photo size
         PhotoSize[] photos = update.message().photo();
+        if (photos == null || photos.length == 0) {
+            log.warn("Update {} carried an empty photo array", update.updateId());
+            sendReply(update, "Failed to process the image.");
+            return;
+        }
         PhotoSize largest = photos[photos.length - 1];
 
         GetFileResponse fileResponse = bot.execute(new GetFile(largest.fileId()));
@@ -390,7 +414,8 @@ public class TelegramBotService {
     private void processTextStream(Update update) {
         SendMessage placeholder = new SendMessage(update.message().chat().id(), "...")
                 .disableNotification(true);
-        SendResponse sendResponse = bot.execute(placeholder);
+        SendResponse sendResponse = executeWithRetry(placeholder, "send.placeholder");
+        metrics.recordTelegramSend(false, sendResponse.isOk());
 
         if (!sendResponse.isOk()) {
             log.error("Failed to send placeholder: {}", sendResponse.description());
@@ -404,6 +429,8 @@ public class TelegramBotService {
         AtomicLong lastUpdateTime = new AtomicLong(System.currentTimeMillis());
 
         gptService.sendMessageStream(update)
+                .timeout(Duration.ofSeconds(streamTimeoutSeconds))
+                .publishOn(editScheduler)
                 .doOnNext(chunk -> {
                     accumulated.append(chunk);
                     long now = System.currentTimeMillis();

@@ -66,10 +66,30 @@ class TelegramSenderTest {
         verify(metrics).recordTelegramSend(false, false);
     }
 
+    @Test
+    void proactiveSendDoesNotRetryOnNonMarkdownError() {
+        TelegramBot bot = mock(TelegramBot.class);
+        BotMetricsService metrics = mock(BotMetricsService.class);
+        SendResponse response = mock(SendResponse.class);
+        when(response.isOk()).thenReturn(false);
+        when(response.errorCode()).thenReturn(400);
+        when(response.description()).thenReturn("Bad Request: chat not found");
+        when(bot.execute(any(SendMessage.class))).thenReturn(response);
+
+        boolean sent = new TelegramSender(metrics).sendMessage(bot, 42L, "message", 5000L);
+
+        assertFalse(sent);
+        verify(bot, times(1)).execute(any(SendMessage.class));
+        verify(metrics).recordTelegramSend(true, false);
+    }
+
     private SendResponse response(boolean ok) {
         SendResponse response = mock(SendResponse.class);
         when(response.isOk()).thenReturn(ok);
         when(response.errorCode()).thenReturn(ok ? 0 : 400);
+        if (!ok) {
+            when(response.description()).thenReturn("Can't parse entities: unsupported tag");
+        }
         return response;
     }
 }

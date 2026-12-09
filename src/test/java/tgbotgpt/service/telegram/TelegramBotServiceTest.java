@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.test.util.ReflectionTestUtils;
 import reactor.core.publisher.Flux;
+import reactor.core.scheduler.Schedulers;
 import tgbotgpt.service.BotAdminService;
 import tgbotgpt.service.BotMetricsService;
 import tgbotgpt.service.DocumentService;
@@ -505,6 +506,7 @@ class TelegramBotServiceTest {
         TelegramBotService service = newService(gptService, mock(BotAdminService.class), metrics);
         ReflectionTestUtils.setField(service, "bot", bot);
         ReflectionTestUtils.setField(service, "streamEnabled", true);
+        ReflectionTestUtils.setField(service, "editScheduler", Schedulers.newBoundedElastic(4, 16, "tg-edit-test", 60, true));
 
         ReflectionTestUtils.invokeMethod(service, "processUpdate", update);
 

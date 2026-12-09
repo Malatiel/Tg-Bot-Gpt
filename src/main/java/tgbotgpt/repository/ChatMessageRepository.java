@@ -12,6 +12,7 @@ import java.util.List;
 
 public interface ChatMessageRepository extends JpaRepository<ChatMessage, Long> {
 
+    @Query("SELECT m FROM ChatMessage m WHERE m.userId = :userId ORDER BY m.createdAt DESC, m.id DESC")
     List<ChatMessage> findByUserIdOrderByCreatedAtDesc(Long userId, Pageable pageable);
 
     void deleteByUserId(Long userId);

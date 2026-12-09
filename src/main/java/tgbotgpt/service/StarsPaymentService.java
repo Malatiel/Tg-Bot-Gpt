@@ -66,6 +66,7 @@ public class StarsPaymentService {
         return validatePaymentFields(userId, query.currency(), query.totalAmount(), query.invoicePayload());
     }
 
+    @Transactional(noRollbackFor = DataIntegrityViolationException.class)
     public PaymentResult processPayment(long userId, String chargeId, String currency, Integer starsAmount, String payload) {
         Optional<String> validationError = validatePaymentFields(userId, currency, starsAmount, payload);
         if (validationError.isPresent()) {

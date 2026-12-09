@@ -20,6 +20,7 @@ import tgbotgpt.model.dto.response.*;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 @Service
 public class OpenAIResponsesApiClient {
@@ -45,7 +46,7 @@ public class OpenAIResponsesApiClient {
 
     private final WebClient.Builder webClientBuilder;
     private final ObjectMapper mapper;
-    private WebClient webClient;
+    private volatile WebClient webClient;
 
     public OpenAIResponsesApiClient(WebClient.Builder webClientBuilder, ObjectMapper mapper) {
         this.webClientBuilder = webClientBuilder;
@@ -54,7 +55,11 @@ public class OpenAIResponsesApiClient {
 
     @PostConstruct
     private void init() {
-        webClient = webClientBuilder
+        webClient = buildWebClient();
+    }
+
+    private WebClient buildWebClient() {
+        return webClientBuilder
                 .baseUrl(url)
                 .defaultHeader("Content-Type", "application/json")
                 .defaultHeader("Authorization", "Bearer " + apiKey)
@@ -75,36 +80,49 @@ public class OpenAIResponsesApiClient {
     }
 
     public Flux<StreamChunk> getCompletionStream(ChatRequest chatRequest) {
-        return Flux.defer(() -> webClient().post()
-                        .contentType(MediaType.APPLICATION_JSON)
-                        .accept(MediaType.TEXT_EVENT_STREAM)
-                        .bodyValue(toResponsesRequest(chatRequest, true))
-                        .retrieve()
-                        .onStatus(HttpStatusCode::isError, response -> mapError(response.statusCode(), response.bodyToMono(String.class)))
-                        .bodyToFlux(SSE_TYPE)
-                        .filter(event -> event.data() != null && !"[DONE]".equals(event.data()))
-                        .map(event -> parseStreamEvent(event.data()))
-                        .<StreamChunk>handle((event, sink) -> {
-                            OpenAiClientException streamError = toStreamError(event);
-                            if (streamError != null) {
-                                sink.error(streamError);
-                                return;
-                            }
-                            StreamChunk chunk = toStreamChunk(event);
-                            if (chunk != null) {
-                                sink.next(chunk);
-                            }
-                        }))
-                .timeout(Duration.ofSeconds(timeoutSeconds))
-                .onErrorMap(this::mapTransportError)
-                .retryWhen(retrySpec());
+        return Flux.defer(() -> {
+            AtomicBoolean emitted = new AtomicBoolean(false);
+            return webClient().post()
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .accept(MediaType.TEXT_EVENT_STREAM)
+                            .bodyValue(toResponsesRequest(chatRequest, true))
+                            .retrieve()
+                            .onStatus(HttpStatusCode::isError, response -> mapError(response.statusCode(), response.bodyToMono(String.class)))
+                            .bodyToFlux(SSE_TYPE)
+                            .filter(event -> event.data() != null && !"[DONE]".equals(event.data()))
+                            .map(event -> parseStreamEvent(event.data()))
+                            .<StreamChunk>handle((event, sink) -> {
+                                OpenAiClientException streamError = toStreamError(event);
+                                if (streamError != null) {
+                                    sink.error(streamError);
+                                    return;
+                                }
+                                StreamChunk chunk = toStreamChunk(event);
+                                if (chunk != null) {
+                                    sink.next(chunk);
+                                }
+                            })
+                            .doOnNext(chunk -> emitted.set(true))
+                            .timeout(Duration.ofSeconds(timeoutSeconds))
+                            .onErrorMap(this::mapTransportError)
+                            .retryWhen(Retry.backoff(retryMaxAttempts, Duration.ofMillis(retryDelayMs))
+                                    .filter(error -> isRetryable(error) && !emitted.get())
+                                    .onRetryExhaustedThrow((spec, signal) -> signal.failure()));
+        });
     }
 
     private WebClient webClient() {
-        if (webClient == null) {
-            init();
+        WebClient client = webClient;
+        if (client == null) {
+            synchronized (this) {
+                client = webClient;
+                if (client == null) {
+                    client = buildWebClient();
+                    webClient = client;
+                }
+            }
         }
-        return webClient;
+        return client;
     }
 
     private Map<String, Object> toResponsesRequest(ChatRequest chatRequest, boolean stream) {

@@ -37,8 +37,8 @@ class TelegramSender {
     void sendReply(TelegramBot bot, Update update, String message, long retryMaxBackoffMs) {
         SendResponse sendResponse = executeWithRetry(bot, buildSendMessage(update, message, true), "send", retryMaxBackoffMs);
         metrics.recordTelegramSend(true, sendResponse.isOk());
-        if (!sendResponse.isOk()) {
-            log.warn("Failed to send Markdown message: {}", sendResponse.description());
+        if (!sendResponse.isOk() && isMarkdownParseFailure(sendResponse)) {
+            log.warn("Telegram send rejected Markdown markup; falling back to plain text: {}", sendResponse.description());
             SendResponse plainResponse = executeWithRetry(bot, buildSendMessage(update, message, false), "send", retryMaxBackoffMs);
             metrics.recordTelegramSend(false, plainResponse.isOk());
             if (!plainResponse.isOk()) {
@@ -54,8 +54,12 @@ class TelegramSender {
         if (sendResponse.isOk()) {
             return true;
         }
+        if (!isMarkdownParseFailure(sendResponse)) {
+            log.error("Failed to send proactive message: {}", sendResponse.description());
+            return false;
+        }
 
-        log.warn("Failed to send proactive Markdown message: {}", sendResponse.description());
+        log.warn("Telegram send rejected Markdown markup; falling back to plain text: {}", sendResponse.description());
         SendResponse plainResponse = executeWithRetry(
                 bot, buildSendMessage(chatId, message, false), "send", retryMaxBackoffMs);
         metrics.recordTelegramSend(false, plainResponse.isOk());
@@ -109,6 +113,12 @@ class TelegramSender {
             return response;
         }
         return bot.execute(request);
+    }
+
+    private boolean isMarkdownParseFailure(SendResponse response) {
+        return response.errorCode() == 400
+                && response.description() != null
+                && response.description().contains("Can't parse entities");
     }
 
     private SendMessage buildSendMessage(Update update, String message, boolean markdown) {
