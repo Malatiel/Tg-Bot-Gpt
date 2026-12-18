@@ -34,6 +34,8 @@ A Telegram bot powered by the OpenAI API. Supports private and group chats with 
 - [User playbook](docs/user-playbook.md) — practical examples for chat, documents, images, prompts, and limits
 - [Owner playbook](docs/owner-playbook.md) — manual Pro operations, access control, usage review, and incident response
 
+For setup questions and feedback, join the [Tg-Bot-Gpt discussion](https://github.com/Malatiel/Tg-Bot-Gpt/discussions/1).
+
 ## Commands
 
 | Command            | Description                              |
